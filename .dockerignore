@@ -8,7 +8,14 @@ coverage
 !.env.example
 *.log
 tests
+docs
+scripts
+examples
 README.md
+QUICKSTART.md
+SETUP.md
 DECISIONS.md
 AI-LOG.md
 compose.yaml
+tsconfig.test.json
+vitest.config.ts

@@ -1,0 +1,34 @@
+@baseUrl = https://rentok-llm-gateway-0vgp.onrender.com
+@gatewayKey = REPLACE_WITH_VIRTUAL_KEY
+
+### 1. Liveness check (public)
+GET {{baseUrl}}/health
+
+### 2. Database readiness check (public)
+GET {{baseUrl}}/ready
+
+### 3. Chat completion (authenticated; consumes 1 request unit)
+POST {{baseUrl}}/v1/chat/completions
+Authorization: Bearer {{gatewayKey}}
+Content-Type: application/json
+
+{
+  "model": "gateway-chat",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Explain database transactions in two sentences."
+    }
+  ],
+  "max_tokens": 512,
+  "temperature": 0.2,
+  "stream": false
+}
+
+### 4. Usage & estimated spend retrieval (authenticated; consumes 0 request units)
+GET {{baseUrl}}/v1/usage
+Authorization: Bearer {{gatewayKey}}
+
+### 5. Invalid authentication check (expected 401 INVALID_API_KEY)
+GET {{baseUrl}}/v1/usage
+Authorization: Bearer llmg_invalid_synthetic_key_placeholder

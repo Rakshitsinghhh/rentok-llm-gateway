@@ -35,6 +35,9 @@ export function createApp(deps: AppDependencies): Express {
   app.use(createHealthRouter(() => deps.gatewayRepo.checkReadiness()));
 
   if (deps.docsEnabled ?? true) {
+    app.get('/', (_req, res) => {
+      res.redirect(302, '/docs/');
+    });
     app.use(createDocsRouter());
   }
 

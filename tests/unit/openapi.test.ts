@@ -138,10 +138,19 @@ describe('OpenAPI 3.1 specification and Swagger UI', () => {
     expect(getAdmitCalls()).toBe(0);
   });
 
-  it('disables /docs and /openapi.json when DOCS_ENABLED=false', async () => {
-    const { app } = makeTestApp(false);
-    const jsonRes = await request(app).get('/openapi.json');
-    const docsRes = await request(app).get('/docs/');
+  it('redirects GET / to /docs/ when docs are enabled and returns 404 when disabled', async () => {
+    const enabled = makeTestApp(true);
+    const rootEnabled = await request(enabled.app).get('/');
+    expect(rootEnabled.status).toBe(302);
+    expect(rootEnabled.headers.location).toBe('/docs/');
+    expect(enabled.getProviderCalls()).toBe(0);
+    expect(enabled.getAdmitCalls()).toBe(0);
+
+    const disabled = makeTestApp(false);
+    const rootDisabled = await request(disabled.app).get('/');
+    const jsonRes = await request(disabled.app).get('/openapi.json');
+    const docsRes = await request(disabled.app).get('/docs/');
+    expect(rootDisabled.status).toBe(404);
     expect(jsonRes.status).toBe(404);
     expect(docsRes.status).toBe(404);
   });

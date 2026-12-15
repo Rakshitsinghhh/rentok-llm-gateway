@@ -1,0 +1,109 @@
+{
+  "info": {
+    "_postman_id": "8e1f0a34-6b2c-4e1a-9f8b-111111111111",
+    "name": "RentOk Minimal LLM Gateway",
+    "description": "Collection for testing the RentOk Minimal LLM Gateway. Set BASE_URL and supply your privately provided virtual key in GATEWAY_KEY.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "BASE_URL",
+      "value": "https://rentok-llm-gateway-0vgp.onrender.com",
+      "type": "string"
+    },
+    {
+      "key": "GATEWAY_KEY",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{BASE_URL}}/health",
+          "host": ["{{BASE_URL}}"],
+          "path": ["health"]
+        }
+      }
+    },
+    {
+      "name": "Readiness Check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{BASE_URL}}/ready",
+          "host": ["{{BASE_URL}}"],
+          "path": ["ready"]
+        }
+      }
+    },
+    {
+      "name": "Chat Completion",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{GATEWAY_KEY}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"model\": \"gateway-chat\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Explain database transactions in two sentences.\"\n    }\n  ],\n  \"max_tokens\": 512,\n  \"temperature\": 0.2,\n  \"stream\": false\n}"
+        },
+        "url": {
+          "raw": "{{BASE_URL}}/v1/chat/completions",
+          "host": ["{{BASE_URL}}"],
+          "path": ["v1", "chat", "completions"]
+        }
+      }
+    },
+    {
+      "name": "Get Usage",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{GATEWAY_KEY}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{BASE_URL}}/v1/usage",
+          "host": ["{{BASE_URL}}"],
+          "path": ["v1", "usage"]
+        }
+      }
+    },
+    {
+      "name": "Invalid Authentication (401)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer llmg_invalid_synthetic_key_placeholder",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{BASE_URL}}/v1/usage",
+          "host": ["{{BASE_URL}}"],
+          "path": ["v1", "usage"]
+        }
+      }
+    }
+  ]
+}
