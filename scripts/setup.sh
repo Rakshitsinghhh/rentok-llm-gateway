@@ -91,6 +91,30 @@ if [ -z "$MODE" ]; then
   fi
 fi
 
+if [ "${NODE_ENV:-}" = "production" ]; then
+  die "Local setup cannot run when effective NODE_ENV=production."
+fi
+
+if [ -n "${DATABASE_URL:-}" ]; then
+  EXPORTED_DB_SAFETY="$(node -e '
+let parsed;
+try { parsed = new URL(process.env.DATABASE_URL || ""); } catch { console.log("INVALID"); process.exit(0); }
+const host = (parsed.hostname || "").toLowerCase();
+const allowed = new Set(["localhost", "127.0.0.1", "::1", "postgres"]);
+if (!allowed.has(host)) { console.log("REMOTE:" + host); process.exit(0); }
+const dbName = parsed.pathname.replace(/^\//, "");
+if (dbName.endsWith("_test") || dbName === "test") { console.log("TEST:" + dbName); process.exit(0); }
+console.log("OK");
+')"
+  case "$EXPORTED_DB_SAFETY" in
+    OK) ;;
+    INVALID) die "Exported DATABASE_URL is not a valid URL." ;;
+    REMOTE:*) die "Refusing local setup: exported DATABASE_URL targets remote host '${EXPORTED_DB_SAFETY#REMOTE:}'." ;;
+    TEST:*) die "Refusing local setup: exported DATABASE_URL targets test database '${EXPORTED_DB_SAFETY#TEST:}'." ;;
+    *) die "Unexpected DATABASE_URL check result: $EXPORTED_DB_SAFETY" ;;
+  esac
+fi
+
 info "Installing locked dependencies with npm ci..."
 npm ci
 
@@ -132,6 +156,22 @@ fs.writeFileSync(envPath, finalText, { mode: 0o600 });
 ' "$ENV_FILE" "$1"
 }
 
+write_primary_api_key() {
+  local env_file="$1"
+  local api_key="$2"
+  NEW_GROQ_KEY="$api_key" node -e '
+const fs = require("node:fs");
+const p = process.argv[1];
+const k = process.env.NEW_GROQ_KEY;
+if (!k) process.exit(1);
+const lines = fs.readFileSync(p, "utf8").split(/\r?\n/);
+let found = false;
+const out = lines.map((l) => /^PRIMARY_API_KEY=/.test(l) ? (found = true, `PRIMARY_API_KEY=${k}`) : l);
+if (!found) out.push(`PRIMARY_API_KEY=${k}`);
+fs.writeFileSync(p, out.filter((l, i, a) => !(i === a.length - 1 && l === "")).join("\n") + "\n", { mode: 0o600 });
+' "$env_file"
+}
+
 read_env_summary() {
   node -e '
 const fs = require("node:fs");
@@ -144,12 +184,14 @@ for (const line of lines) {
   if (idx === -1) continue;
   map[t.slice(0, idx).trim()] = t.slice(idx + 1).trim();
 }
+const effectiveDbUrl = process.env.DATABASE_URL || map.DATABASE_URL || "";
+const effectiveNodeEnv = process.env.NODE_ENV || map.NODE_ENV || "development";
 console.log(JSON.stringify({
-  hasDbUrl: Boolean(map.DATABASE_URL),
-  dbUrl: map.DATABASE_URL || "",
-  hasTestDbUrl: Boolean(map.TEST_DATABASE_URL),
+  hasDbUrl: Boolean(effectiveDbUrl),
+  dbUrl: effectiveDbUrl,
+  hasTestDbUrl: Boolean(process.env.TEST_DATABASE_URL || map.TEST_DATABASE_URL),
   hasPrimaryKey: Boolean(map.PRIMARY_API_KEY && !map.PRIMARY_API_KEY.startsWith("<")),
-  nodeEnv: map.NODE_ENV || "development",
+  nodeEnv: effectiveNodeEnv,
 }));
 ' "$ENV_FILE"
 }
@@ -160,8 +202,13 @@ HAS_TEST_DB_URL="$(node -e 'console.log(JSON.parse(process.argv[1]).hasTestDbUrl
 HAS_PRIMARY_KEY="$(node -e 'console.log(JSON.parse(process.argv[1]).hasPrimaryKey)' "$SUMMARY_JSON")"
 ENV_NODE_ENV="$(node -e 'console.log(JSON.parse(process.argv[1]).nodeEnv)' "$SUMMARY_JSON")"
 
-if [ "$ENV_NODE_ENV" = "production" ] && [ "$MODE" = "demo" ]; then
-  die "Demo mode cannot be configured when NODE_ENV=production in .env."
+if [ "$ENV_NODE_ENV" = "production" ]; then
+  die "Local setup cannot run when effective NODE_ENV=production."
+fi
+
+if [ "$MODE" = "demo" ]; then
+  unset PRIMARY_PROVIDER PRIMARY_BASE_URL PRIMARY_API_KEY PRIMARY_MODEL \
+    FALLBACK_ENABLED FALLBACK_PROVIDER FALLBACK_BASE_URL FALLBACK_API_KEY FALLBACK_MODEL
 fi
 
 # Populate default local Compose PostgreSQL URLs only when missing.
@@ -176,14 +223,16 @@ elif [ "$HAS_TEST_DB_URL" != "true" ]; then
   update_env_vars '{"TEST_DATABASE_URL":"postgresql://postgres:postgres_local_dev@localhost:5432/llm_gateway_test"}'
 fi
 
-# Verify DATABASE_URL is local and non-test before touching Docker or running migrations.
+# Verify effective DATABASE_URL (exported env var takes precedence over .env) is local and non-test before touching Docker or running migrations.
 DB_SAFETY_RESULT="$(node -e '
 const fs = require("node:fs");
-const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
-let dbUrl = "";
-for (const line of lines) {
-  const m = /^DATABASE_URL=(.*)$/.exec(line.trim());
-  if (m) dbUrl = m[1].trim();
+let dbUrl = process.env.DATABASE_URL || "";
+if (!dbUrl) {
+  const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
+  for (const line of lines) {
+    const m = /^DATABASE_URL=(.*)$/.exec(line.trim());
+    if (m) dbUrl = m[1].trim();
+  }
 }
 let parsed;
 try { parsed = new URL(dbUrl); } catch { console.log("INVALID"); process.exit(0); }
@@ -197,7 +246,7 @@ console.log("OK");
 
 case "$DB_SAFETY_RESULT" in
   OK) ;;
-  INVALID) die "DATABASE_URL in .env is not a valid URL." ;;
+  INVALID) die "Effective DATABASE_URL is not a valid URL." ;;
   REMOTE:*) die "Refusing local setup: DATABASE_URL targets remote host '${DB_SAFETY_RESULT#REMOTE:}'." ;;
   TEST:*) die "Refusing local setup: DATABASE_URL targets test database '${DB_SAFETY_RESULT#TEST:}'." ;;
   *) die "Unexpected DATABASE_URL check result: $DB_SAFETY_RESULT" ;;
@@ -216,16 +265,7 @@ else
         read -rsp 'Enter Groq API key: ' NEW_GROQ_KEY
         printf '\n'
         [ -n "$NEW_GROQ_KEY" ] || die "Groq API key cannot be empty."
-        node -e '
-const fs = require("node:fs");
-const p = process.argv[1];
-const k = process.env.NEW_GROQ_KEY;
-const lines = fs.readFileSync(p, "utf8").split(/\r?\n/);
-let found = false;
-const out = lines.map((l) => /^PRIMARY_API_KEY=/.test(l) ? (found = true, `PRIMARY_API_KEY=${k}`) : l);
-if (!found) out.push(`PRIMARY_API_KEY=${k}`);
-fs.writeFileSync(p, out.filter((l, i, a) => !(i === a.length - 1 && l === "")).join("\n") + "\n", { mode: 0o600 });
-' "$ENV_FILE"
+        write_primary_api_key "$ENV_FILE" "$NEW_GROQ_KEY"
         unset NEW_GROQ_KEY
         info "Updated PRIMARY_API_KEY in .env."
       else
@@ -246,16 +286,7 @@ fs.writeFileSync(p, out.filter((l, i, a) => !(i === a.length - 1 && l === "")).j
       fi
     fi
     [ -n "$GROQ_INPUT" ] || die "Groq API key cannot be empty."
-    NEW_GROQ_KEY="$GROQ_INPUT" node -e '
-const fs = require("node:fs");
-const p = process.argv[1];
-const k = process.env.NEW_GROQ_KEY;
-const lines = fs.readFileSync(p, "utf8").split(/\r?\n/);
-let found = false;
-const out = lines.map((l) => /^PRIMARY_API_KEY=/.test(l) ? (found = true, `PRIMARY_API_KEY=${k}`) : l);
-if (!found) out.push(`PRIMARY_API_KEY=${k}`);
-fs.writeFileSync(p, out.filter((l, i, a) => !(i === a.length - 1 && l === "")).join("\n") + "\n", { mode: 0o600 });
-' "$ENV_FILE"
+    write_primary_api_key "$ENV_FILE" "$GROQ_INPUT"
     unset GROQ_INPUT NEW_GROQ_KEY
     info "Saved Groq API key to .env without echoing."
   fi
