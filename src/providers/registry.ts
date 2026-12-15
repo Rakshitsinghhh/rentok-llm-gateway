@@ -1,4 +1,5 @@
 import type { AppEnv } from '../config/env.js';
+import { DEFAULT_DEMO_MODEL, DEMO_PROVIDER_NAME, DemoProviderAdapter } from './demo.js';
 import { OpenAICompatibleAdapter } from './openai.js';
 import type { ProviderAdapter } from './types.js';
 
@@ -8,13 +9,24 @@ export interface ProviderRegistry {
 }
 
 export function createProviderRegistry(env: AppEnv, fetchImpl?: typeof fetch): ProviderRegistry {
-  const primary = new OpenAICompatibleAdapter({
-    name: env.PRIMARY_PROVIDER,
-    baseUrl: env.PRIMARY_BASE_URL,
-    apiKey: env.PRIMARY_API_KEY,
-    model: env.PRIMARY_MODEL,
-    ...(fetchImpl ? { fetchImpl } : {}),
-  });
+  if (
+    env.NODE_ENV === 'production' &&
+    (env.PRIMARY_PROVIDER === DEMO_PROVIDER_NAME ||
+      (env.FALLBACK_ENABLED && env.FALLBACK_PROVIDER === DEMO_PROVIDER_NAME))
+  ) {
+    throw new Error('Demo provider cannot be enabled in production.');
+  }
+
+  const primary: ProviderAdapter =
+    env.PRIMARY_PROVIDER === DEMO_PROVIDER_NAME
+      ? new DemoProviderAdapter(env.PRIMARY_MODEL || DEFAULT_DEMO_MODEL)
+      : new OpenAICompatibleAdapter({
+          name: env.PRIMARY_PROVIDER,
+          baseUrl: env.PRIMARY_BASE_URL,
+          apiKey: env.PRIMARY_API_KEY,
+          model: env.PRIMARY_MODEL,
+          ...(fetchImpl ? { fetchImpl } : {}),
+        });
 
   const fallback = env.FALLBACK_ENABLED
     ? new OpenAICompatibleAdapter({

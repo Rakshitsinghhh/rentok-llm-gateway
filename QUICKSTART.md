@@ -91,3 +91,4 @@ unset GATEWAY_KEY
 - **No provider key needed**: You do not need a Groq or NVIDIA API key—provider credentials stay server-side only.
 - **Lifetime request budget**: Each virtual key has a fixed lifetime admitted-request cap. Reading `GET /v1/usage` does **not** consume allowance.
 - **Production provider**: Currently configured with **Groq** (`openai/gpt-oss-20b`). Secondary provider fallback is implemented and verified in automated/controlled tests, and is currently **disabled** (`FALLBACK_ENABLED=false`) in production.
+- **Want to run locally without any API keys?**: Run `./scripts/demo.sh` (see [SETUP.md](SETUP.md)) for a credential-free local demo backed by real PostgreSQL.

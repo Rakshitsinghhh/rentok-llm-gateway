@@ -2,7 +2,9 @@
 
 Reproducible instructions for running and testing the RentOk Minimal LLM Gateway locally on **Linux**, **macOS**, or **Windows (WSL2 + Docker Desktop)**.
 
-> **Quick option**: On Linux, macOS, or WSL2, `./scripts/setup.sh` automates steps 2–8 safely without overwriting an existing `.env` or deleting volumes.
+> **Single-command credential-free demo**: Run `./scripts/demo.sh` to automatically install dependencies, configure local `PRIMARY_PROVIDER=demo` (no Groq/NVIDIA key needed), start Docker PostgreSQL, migrate, create one reusable local demo key, and launch the gateway at `http://localhost:3000/docs/`.
+>
+> **Setup assistant modes**: Run `./scripts/setup.sh` (interactive), `./scripts/setup.sh --demo`, or `./scripts/setup.sh --live` (prompts securely for a Groq API key). `./scripts/setup.sh` never overwrites an existing `.env`, never deletes containers/volumes, and refuses remote or `*_test` database URLs.
 
 ---
 
@@ -70,14 +72,21 @@ npm run migration:run
 ```
 
 ### 9. Configure provider credentials in `.env`
-Add your own server-side provider key (never commit `.env`):
+Either use **credential-free local demo mode**:
+```env
+PRIMARY_PROVIDER=demo
+PRIMARY_MODEL=demo-local-v1
+```
+*(Rejected automatically if `NODE_ENV=production`; returns clearly labeled `[DEMO MODE - SIMULATED RESPONSE]` replies with `$0.00` external cost.)*
+
+Or configure **live Groq inference** with your own key from https://console.groq.com/keys (never commit `.env`):
 ```env
 PRIMARY_PROVIDER=groq
 PRIMARY_BASE_URL=https://api.groq.com/openai/v1
 PRIMARY_API_KEY=<your-groq-api-key>
 PRIMARY_MODEL=openai/gpt-oss-20b
 ```
-*(Optional: if you only want to run unit & PostgreSQL integration tests without calling a live LLM, you can still run `npm test` and `npm run test:integration` using stub providers.)*
+*(You can also run `npm test` and `npm run test:integration` using deterministic stub providers without any external API key.)*
 
 ### 10. Create a local virtual API key
 ```bash
@@ -93,14 +102,16 @@ npm run dev
 ### 12. Open localhost Swagger documentation
 Visit **http://localhost:3000/docs/** (or `http://localhost:3000/`, which redirects to `/docs/`).
 
-### 13. Execute unit and integration tests
+### 13. Execute unit, integration, and security audit checks
 ```bash
 npm run typecheck
 npm run build
 npm test
 npm run test:integration
 npm run test:all
+npm audit --omit=dev
 ```
+*(Note: `npm 12` may warn about blocked install scripts for `esbuild` and `@scarf/scarf`. `esbuild` uses prebuilt optional platform binaries cleanly without its postinstall script, and blocking `@scarf/scarf` prevents Swagger telemetry scripts while leaving Swagger UI assets unaffected.)*
 
 ---
 

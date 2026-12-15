@@ -22,6 +22,7 @@ export type ProviderErrorKind =
   | 'rate_limit'
   | 'upstream_5xx'
   | 'malformed'
+  | 'incomplete_output'
   | 'config_or_client';
 
 export class ProviderError extends Error {
@@ -31,6 +32,8 @@ export class ProviderError extends Error {
   public readonly sanitizedCode: string;
   public readonly inputTokens: number | null;
   public readonly outputTokens: number | null;
+  public readonly returnedModel: string | null;
+  public readonly finishReason: string | null;
 
   constructor(params: {
     kind: ProviderErrorKind;
@@ -40,6 +43,8 @@ export class ProviderError extends Error {
     message: string;
     inputTokens?: number | null;
     outputTokens?: number | null;
+    returnedModel?: string | null;
+    finishReason?: string | null;
   }) {
     super(params.message);
     this.name = 'ProviderError';
@@ -49,6 +54,8 @@ export class ProviderError extends Error {
     this.sanitizedCode = params.sanitizedCode;
     this.inputTokens = params.inputTokens ?? null;
     this.outputTokens = params.outputTokens ?? null;
+    this.returnedModel = params.returnedModel ?? null;
+    this.finishReason = params.finishReason ?? null;
   }
 }
 

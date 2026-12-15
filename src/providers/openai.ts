@@ -3,20 +3,27 @@ import { type ChatInput, type ProviderAdapter, ProviderError, type ProviderResul
 
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024; // 1 MiB
 
-const upstreamResponseSchema = z.object({
+const upstreamChoicesSchema = z.object({
   model: z.string().min(1).optional(),
   choices: z
     .array(
       z.object({
         message: z.object({
-          content: z.string().min(1),
+          content: z.string().nullable().optional(),
         }),
         finish_reason: z.string().nullable().optional(),
       }),
     )
     .min(1),
-  usage: z.unknown().optional(),
 });
+
+function buildModelSpecificParams(providerName: string, model: string): Record<string, unknown> {
+  if (providerName === 'groq' && model === 'openai/gpt-oss-20b') {
+    // Keep reasoning concise so visible answer fits comfortably within max_tokens <= 512.
+    return { reasoning_effort: 'low' };
+  }
+  return {};
+}
 
 function extractValidUsage(rawUsage: unknown): {
   inputTokens: number | null;
@@ -138,6 +145,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
           max_tokens: input.maxTokens,
           temperature: input.temperature,
           stream: false,
+          ...buildModelSpecificParams(this.name, this.configuredModel),
         }),
         redirect: 'error',
         signal,
@@ -232,7 +240,17 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
       });
     }
 
-    const validated = upstreamResponseSchema.safeParse(parsedJson);
+    // Validate usage and model identity independently so valid billing metrics are preserved
+    // even when assistant content is empty, null, or truncated by token limits.
+    const rawObj =
+      parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson)
+        ? (parsedJson as Record<string, unknown>)
+        : null;
+    const usage = extractValidUsage(rawObj?.usage);
+    const returnedModel =
+      typeof rawObj?.model === 'string' && rawObj.model.length > 0 ? rawObj.model : null;
+
+    const validated = upstreamChoicesSchema.safeParse(parsedJson);
     if (!validated.success) {
       throw new ProviderError({
         kind: 'malformed',
@@ -240,17 +258,49 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
         upstreamStatus: response.status,
         sanitizedCode: 'UPSTREAM_INVALID_SCHEMA',
         message: 'Upstream provider returned an unexpected response shape.',
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        returnedModel,
       });
     }
 
     const choice = validated.data.choices[0]!;
-    const usage = extractValidUsage(validated.data.usage);
+    const finishReason = choice.finish_reason ?? 'stop';
+    const content = choice.message.content;
+
+    if (typeof content !== 'string' || content.length === 0) {
+      if (finishReason === 'length') {
+        throw new ProviderError({
+          kind: 'incomplete_output',
+          retryable: true,
+          upstreamStatus: response.status,
+          sanitizedCode: 'UPSTREAM_EMPTY_COMPLETION_LENGTH',
+          message: 'Upstream model exhausted completion tokens before producing visible content.',
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          returnedModel,
+          finishReason,
+        });
+      }
+
+      throw new ProviderError({
+        kind: 'malformed',
+        retryable: true,
+        upstreamStatus: response.status,
+        sanitizedCode: 'UPSTREAM_EMPTY_CONTENT',
+        message: 'Upstream provider returned empty message content.',
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        returnedModel,
+        finishReason,
+      });
+    }
 
     return {
-      text: choice.message.content,
+      text: content,
       upstreamModel: this.configuredModel,
-      returnedModel: validated.data.model ?? null,
-      finishReason: choice.finish_reason ?? 'stop',
+      returnedModel: validated.data.model ?? returnedModel,
+      finishReason,
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
       upstreamStatus: response.status,

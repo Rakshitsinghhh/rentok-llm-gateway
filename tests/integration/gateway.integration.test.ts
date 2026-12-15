@@ -4,8 +4,9 @@ import request from 'supertest';
 import type { DataSource } from 'typeorm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.js';
-import type { ModelPriceMap } from '../../src/config/models.js';
+import { DEFAULT_MODEL_PRICING, type ModelPriceMap } from '../../src/config/models.js';
 import { createDataSource } from '../../src/db/data-source.js';
+import { DemoProviderAdapter } from '../../src/providers/demo.js';
 import { type ProviderAdapter, ProviderError, type ProviderResult } from '../../src/providers/types.js';
 import { GatewayRepository } from '../../src/repositories/gateway-repository.js';
 import { KeysRepository } from '../../src/repositories/keys-repository.js';
@@ -682,5 +683,158 @@ describe('LLM Gateway PostgreSQL integration tests', () => {
       [key.id],
     );
     expect(Number(reqRows[0]?.count)).toBe(0);
+  });
+
+  it('preserves known tokens and estimated cost in PostgreSQL when visible completion fails', async () => {
+    const key = await keysRepo.createKey('failed-known-cost', 5);
+    const groqReasoningExhausted = new StubProvider('groq', 'openai/gpt-oss-20b', async () => {
+      throw new ProviderError({
+        kind: 'incomplete_output',
+        retryable: true,
+        upstreamStatus: 200,
+        sanitizedCode: 'UPSTREAM_EMPTY_COMPLETION_LENGTH',
+        message: 'Token allowance exhausted on reasoning',
+        inputTokens: 82,
+        outputTokens: 512,
+        returnedModel: 'openai/gpt-oss-20b',
+        finishReason: 'length',
+      });
+    });
+
+    const { app } = buildTestApp({
+      primary: groqReasoningExhausted,
+      pricingMap: DEFAULT_MODEL_PRICING,
+    });
+
+    const chatRes = await request(app)
+      .post('/v1/chat/completions')
+      .set('Authorization', `Bearer ${key.rawKey}`)
+      .send(makeChatBody());
+
+    expect(chatRes.status).toBe(502);
+    expect(chatRes.body.error.code).toBe('UPSTREAM_FAILURE');
+
+    // (82 * 0.17 + 512 * 0.36) / 1,000,000 = 0.0001982600
+    const usageRes = await request(app)
+      .get('/v1/usage')
+      .set('Authorization', `Bearer ${key.rawKey}`);
+
+    expect(usageRes.status).toBe(200);
+    expect(usageRes.body).toMatchObject({
+      limit: 5,
+      admitted: 1,
+      remaining: 4,
+      succeeded: 0,
+      failed: 1,
+      pending: 0,
+      provider_attempts: 1,
+      known_input_tokens: 82,
+      known_output_tokens: 512,
+      known_estimated_cost_usd: '0.0001982600',
+      unknown_cost_attempts: 0,
+      unknown_usage_attempts: 0,
+      accounting_complete: true,
+    });
+  });
+
+  it('preserves known attempt-1 tokens and cost across fallback without double-counting requests', async () => {
+    const key = await keysRepo.createKey('fallback-known-cost', 5);
+    const primaryEmptyLength = new StubProvider('groq', 'openai/gpt-oss-20b', async () => {
+      throw new ProviderError({
+        kind: 'incomplete_output',
+        retryable: true,
+        upstreamStatus: 200,
+        sanitizedCode: 'UPSTREAM_EMPTY_COMPLETION_LENGTH',
+        message: 'Exhausted tokens on reasoning',
+        inputTokens: 82,
+        outputTokens: 512,
+        returnedModel: 'openai/gpt-oss-20b',
+        finishReason: 'length',
+      });
+    });
+    const fallbackSuccess = new StubProvider('nvidia', 'stub-primary', async () => ({
+      text: 'Recovered by fallback.',
+      upstreamModel: 'stub-primary',
+      returnedModel: 'stub-primary',
+      finishReason: 'stop',
+      inputTokens: 100,
+      outputTokens: 50,
+      upstreamStatus: 200,
+    }));
+
+    const combinedPricing: ModelPriceMap = {
+      ...DEFAULT_MODEL_PRICING,
+      ...TEST_PRICING,
+    };
+
+    const { app } = buildTestApp({
+      primary: primaryEmptyLength,
+      fallback: fallbackSuccess,
+      pricingMap: combinedPricing,
+    });
+
+    const chatRes = await request(app)
+      .post('/v1/chat/completions')
+      .set('Authorization', `Bearer ${key.rawKey}`)
+      .send(makeChatBody());
+
+    expect(chatRes.status).toBe(200);
+    expect(chatRes.body.gateway.fallback_used).toBe(true);
+    expect(chatRes.body.gateway.accounting_complete).toBe(true);
+
+    // Attempt 1: 0.0001982600, Attempt 2: (100*0.20 + 50*0.80)/1e6 = 0.0000600000 -> total 0.0002582600
+    const usageRes = await request(app)
+      .get('/v1/usage')
+      .set('Authorization', `Bearer ${key.rawKey}`);
+
+    expect(usageRes.status).toBe(200);
+    expect(usageRes.body).toMatchObject({
+      admitted: 1,
+      succeeded: 1,
+      failed: 0,
+      provider_attempts: 2,
+      known_input_tokens: 182,
+      known_output_tokens: 562,
+      known_estimated_cost_usd: '0.0002582600',
+      unknown_cost_attempts: 0,
+      unknown_usage_attempts: 0,
+      accounting_complete: true,
+    });
+  });
+
+  it('enforces real auth, simulated zero-cost accounting, and 429 budgets in demo mode', async () => {
+    const key = await keysRepo.createKey('demo-mode-integration', 1);
+    const { app } = buildTestApp({
+      primary: new DemoProviderAdapter(),
+      pricingMap: DEFAULT_MODEL_PRICING,
+    });
+
+    const unauth = await request(app).post('/v1/chat/completions').send(makeChatBody());
+    expect(unauth.status).toBe(401);
+
+    const ok = await request(app)
+      .post('/v1/chat/completions')
+      .set('Authorization', `Bearer ${key.rawKey}`)
+      .send(makeChatBody('Explain database transactions.'));
+    expect(ok.status).toBe(200);
+    expect(ok.body.choices[0].message.content).toContain('[DEMO MODE - SIMULATED RESPONSE]');
+    expect(ok.body.gateway).toEqual({
+      provider: 'demo',
+      upstream_model: 'demo-local-v1',
+      fallback_used: false,
+      accounting_complete: true,
+    });
+
+    const exhausted = await request(app)
+      .post('/v1/chat/completions')
+      .set('Authorization', `Bearer ${key.rawKey}`)
+      .send(makeChatBody());
+    expect(exhausted.status).toBe(429);
+
+    const usage = await request(app).get('/v1/usage').set('Authorization', `Bearer ${key.rawKey}`);
+    expect(usage.status).toBe(200);
+    expect(usage.body.admitted).toBe(1);
+    expect(usage.body.remaining).toBe(0);
+    expect(usage.body.known_estimated_cost_usd).toBe('0.0000000000');
   });
 });

@@ -2,7 +2,12 @@
 
 Target duration: **4 minutes 45 seconds**.
 
-## Before Recording (Safety Checklist)
+## Two Ways to Run the Demo
+
+- **Hosted Production Demo** (`https://rentok-llm-gateway-0vgp.onrender.com`): Use dedicated demo keys (`--name demo-main --limit 3` and `--name demo-exhaust --limit 1`)—never consume the reviewer key's budget.
+- **Credential-Free Local Demo** (`./scripts/demo.sh`): Starts local Docker PostgreSQL, runs migrations, creates one reusable `local-demo` key, and launches the gateway with `DemoProviderAdapter` (`$0.00` simulated cost) at `http://localhost:3000/docs/`.
+
+## Before Recording (Safety Checklist — Hosted Demo)
 
 1. Warm up the Render free-tier service beforehand if needed (`curl -fsS https://rentok-llm-gateway-0vgp.onrender.com/ready`).
 2. Issue **dedicated demo keys** (`--name demo-main --limit 3` and `--name demo-exhaust --limit 1`)—never consume the reviewer key's budget or expose `.env`, `PRIMARY_API_KEY`, or `DATABASE_URL` on screen:

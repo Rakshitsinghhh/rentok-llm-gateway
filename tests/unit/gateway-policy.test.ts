@@ -299,4 +299,52 @@ describe('GatewayService fallback and DB failure boundaries', () => {
     } satisfies Partial<GatewayHttpError>);
     expect(fallbackCalls).toBe(0);
   });
+
+  it('preserves known usage and estimated cost on incomplete_output failure', async () => {
+    const primary: ProviderAdapter = {
+      name: 'nvidia',
+      configuredModel: 'test-primary',
+      async complete() {
+        throw new ProviderError({
+          kind: 'incomplete_output',
+          retryable: true,
+          upstreamStatus: 200,
+          sanitizedCode: 'UPSTREAM_EMPTY_COMPLETION_LENGTH',
+          message: 'Exhausted tokens before visible output',
+          inputTokens: 1000,
+          outputTokens: 500,
+          returnedModel: 'test-primary',
+          finishReason: 'length',
+        });
+      },
+    };
+
+    const finalized: FinalizeRequestParams[] = [];
+    const repo = makeFakeRepo({
+      finalizeRequestWithAttempt: async (p) => {
+        finalized.push(p);
+      },
+    });
+
+    const { logger } = makeSilentLogger();
+    const service = new GatewayService(
+      repo,
+      { primary, fallback: null },
+      { providerTimeoutMs: 2000, requestDeadlineMs: 5000, pricingMap: testPricing },
+      logger,
+    );
+
+    await expect(
+      service.completeChat({ requestId: 'req-6', keyId: 'key-1', payload: samplePayload }),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'UPSTREAM_FAILURE',
+    } satisfies Partial<GatewayHttpError>);
+
+    expect(finalized[0]?.requestStatus).toBe('failed');
+    expect(finalized[0]?.attempt.inputTokens).toBe(1000);
+    expect(finalized[0]?.attempt.outputTokens).toBe(500);
+    expect(finalized[0]?.attempt.estimatedCostUsd).toBe('0.0006000000');
+    expect(finalized[0]?.attempt.usageSource).toBe('reported');
+  });
 });

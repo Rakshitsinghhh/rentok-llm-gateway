@@ -30,7 +30,10 @@
     "reflect-metadata": "^0.2.2",
     "swagger-ui-express": "^5.0.1",
     "typeorm": "^0.3.20",
-    "zod": "^3.24.2"
+    "zod": "^4.6.7"
+  },
+  "overrides": {
+    "glob": "^14.0.9"
   },
   "devDependencies": {
     "@readme/openapi-parser": "^12.0.0",
@@ -42,6 +45,6 @@
     "supertest": "^7.0.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
-    "vitest": "^3.0.8"
+    "vitest": "^5.1.2"
   }
 }

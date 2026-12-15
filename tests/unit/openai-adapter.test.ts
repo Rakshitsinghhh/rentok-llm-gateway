@@ -115,4 +115,142 @@ describe('OpenAICompatibleAdapter', () => {
       retryable: true,
     } satisfies Partial<ProviderError>);
   });
+
+  it('sends reasoning_effort=low only for groq openai/gpt-oss-20b and ignores internal reasoning on 200', async () => {
+    let groqBody: Record<string, unknown> = {};
+    const groqAdapter = new OpenAICompatibleAdapter({
+      name: 'groq',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      apiKey: 'secret',
+      model: 'openai/gpt-oss-20b',
+      fetchImpl: async (_url, init) => {
+        groqBody = JSON.parse(String(init?.body));
+        return new Response(
+          JSON.stringify({
+            model: 'openai/gpt-oss-20b',
+            choices: [
+              {
+                message: {
+                  content: 'Final visible answer.',
+                  reasoning: 'SECRET_INTERNAL_REASONING_TEXT',
+                },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 42, completion_tokens: 18 },
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    const groqRes = await groqAdapter.complete(sampleInput, new AbortController().signal);
+    expect(groqBody.reasoning_effort).toBe('low');
+    expect(groqRes.text).toBe('Final visible answer.');
+    expect(groqRes.text).not.toContain('SECRET_INTERNAL_REASONING_TEXT');
+    expect(groqRes.inputTokens).toBe(42);
+    expect(groqRes.outputTokens).toBe(18);
+
+    let otherBody: Record<string, unknown> = {};
+    const nvidiaAdapter = makeAdapter(async (_url, init) => {
+      otherBody = JSON.parse(String(init?.body));
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'Hello' }, finish_reason: 'stop' }],
+        }),
+        { status: 200 },
+      );
+    });
+    await nvidiaAdapter.complete(sampleInput, new AbortController().signal);
+    expect(otherBody).not.toHaveProperty('reasoning_effort');
+  });
+
+  it('handles empty content with finish_reason=length while preserving valid usage and hiding reasoning', async () => {
+    const adapter = makeAdapter(
+      async () =>
+        new Response(
+          JSON.stringify({
+            model: 'openai/gpt-oss-20b',
+            choices: [
+              {
+                message: {
+                  content: '',
+                  reasoning: 'PRIVATE_REASONING_TRACE_SHOULD_NOT_LEAK',
+                },
+                finish_reason: 'length',
+              },
+            ],
+            usage: {
+              prompt_tokens: 82,
+              completion_tokens: 512,
+              total_tokens: 594,
+              completion_tokens_details: { reasoning_tokens: 510 },
+            },
+          }),
+          { status: 200 },
+        ),
+    );
+
+    let caught: unknown;
+    try {
+      await adapter.complete(sampleInput, new AbortController().signal);
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(ProviderError);
+    const providerErr = caught as ProviderError;
+    expect(providerErr.kind).toBe('incomplete_output');
+    expect(providerErr.retryable).toBe(true);
+    expect(providerErr.sanitizedCode).toBe('UPSTREAM_EMPTY_COMPLETION_LENGTH');
+    expect(providerErr.finishReason).toBe('length');
+    expect(providerErr.inputTokens).toBe(82);
+    expect(providerErr.outputTokens).toBe(512);
+    expect(providerErr.returnedModel).toBe('openai/gpt-oss-20b');
+    expect(providerErr.message).not.toContain('PRIVATE_REASONING_TRACE');
+  });
+
+  it('preserves valid usage on null content and malformed choices shape', async () => {
+    const nullContentAdapter = makeAdapter(
+      async () =>
+        new Response(
+          JSON.stringify({
+            model: 'test-model',
+            choices: [{ message: { content: null }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 15, completion_tokens: 0 },
+          }),
+          { status: 200 },
+        ),
+    );
+
+    await expect(
+      nullContentAdapter.complete(sampleInput, new AbortController().signal),
+    ).rejects.toMatchObject({
+      kind: 'malformed',
+      sanitizedCode: 'UPSTREAM_EMPTY_CONTENT',
+      inputTokens: 15,
+      outputTokens: 0,
+    } satisfies Partial<ProviderError>);
+
+    const badChoicesAdapter = makeAdapter(
+      async () =>
+        new Response(
+          JSON.stringify({
+            model: 'test-model',
+            choices: [],
+            usage: { prompt_tokens: 21, completion_tokens: 9 },
+          }),
+          { status: 200 },
+        ),
+    );
+
+    await expect(
+      badChoicesAdapter.complete(sampleInput, new AbortController().signal),
+    ).rejects.toMatchObject({
+      kind: 'malformed',
+      sanitizedCode: 'UPSTREAM_INVALID_SCHEMA',
+      inputTokens: 21,
+      outputTokens: 9,
+    } satisfies Partial<ProviderError>);
+  });
 });

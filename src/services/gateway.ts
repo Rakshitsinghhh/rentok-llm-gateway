@@ -5,7 +5,7 @@ import type { ProviderRegistry } from '../providers/registry.js';
 import { type ChatInput, type ProviderAdapter, ProviderError, type ProviderResult } from '../providers/types.js';
 import type { GatewayRepository } from '../repositories/gateway-repository.js';
 import type { ChatCompletionRequest, ChatCompletionResponse } from '../schemas/chat.js';
-import { calculateAttemptAccounting } from './pricing.js';
+import { type AttemptAccounting, calculateAttemptAccounting } from './pricing.js';
 
 export interface GatewayServiceConfig {
   providerTimeoutMs: number;
@@ -43,6 +43,12 @@ function mapProviderErrorToGateway(err: ProviderError): {
         status: 502,
         code: 'UPSTREAM_FAILURE',
         message: 'Upstream model provider failed to complete the request.',
+      };
+    case 'incomplete_output':
+      return {
+        status: 502,
+        code: 'UPSTREAM_FAILURE',
+        message: 'Upstream model exhausted its token allowance before producing visible content.',
       };
     case 'config_or_client':
     case 'malformed':
@@ -102,6 +108,44 @@ export class GatewayService {
     this.dbWriteReserveMs = Math.min(1000, Math.max(50, Math.floor(config.requestDeadlineMs * 0.1)));
   }
 
+  private computeAccountingForOutcome(
+    adapter: ProviderAdapter,
+    returnedModel: string | null,
+    inputTokens: number | null,
+    outputTokens: number | null,
+  ): { recordedUpstreamModel: string; accounting: AttemptAccounting } {
+    const configuredPricing = findModelPricing(
+      this.config.pricingMap,
+      adapter.name,
+      adapter.configuredModel,
+    );
+    let effectivePricing = configuredPricing;
+    let recordedUpstreamModel = adapter.configuredModel;
+
+    if (returnedModel && returnedModel !== adapter.configuredModel) {
+      const returnedPricing = findModelPricing(
+        this.config.pricingMap,
+        adapter.name,
+        returnedModel,
+      );
+      if (returnedPricing) {
+        effectivePricing = returnedPricing;
+        recordedUpstreamModel = returnedModel;
+      } else {
+        // Returned model identity differs and has no verified price entry; flag cost unknown.
+        effectivePricing = null;
+      }
+    }
+
+    const accounting = calculateAttemptAccounting({
+      inputTokens,
+      outputTokens,
+      pricing: effectivePricing,
+    });
+
+    return { recordedUpstreamModel, accounting };
+  }
+
   async completeChat(params: {
     requestId: string;
     keyId: string;
@@ -140,7 +184,6 @@ export class GatewayService {
       input: chatInput,
       deadlineAtMs,
       priorAttemptIncomplete: false,
-      finalizeOnSuccess: true,
     });
 
     if (attempt1Result.ok) {
@@ -148,6 +191,13 @@ export class GatewayService {
     }
 
     const primaryErr = attempt1Result.error;
+    const { accounting: primaryAccounting } = this.computeAccountingForOutcome(
+      primary,
+      primaryErr.returnedModel,
+      primaryErr.inputTokens,
+      primaryErr.outputTokens,
+    );
+
     const fallback = this.registry.fallback;
     const remainingForFallbackMs = Math.floor(deadlineAtMs - performance.now() - this.dbWriteReserveMs);
     const canFallback =
@@ -161,26 +211,24 @@ export class GatewayService {
         attemptId: attempt1Result.attemptId,
         attemptNo: 1,
         err: primaryErr,
+        accounting: primaryAccounting,
         latencyMs: attempt1Result.latencyMs,
         gatewayErrorCode: mapped.code,
       });
       throw new GatewayHttpError(mapped.status, mapped.code, mapped.message);
     }
 
-    // Persist primary attempt failure before invoking fallback; DB failure blocks fallback.
+    // Persist primary attempt failure (including any reported usage/cost) before invoking fallback.
     try {
       await this.repo.finishAttemptOnly({
         attemptId: attempt1Result.attemptId,
         status: 'failed',
         upstreamStatus: primaryErr.upstreamStatus,
         errorCode: primaryErr.sanitizedCode,
-        inputTokens: primaryErr.inputTokens,
-        outputTokens: primaryErr.outputTokens,
-        estimatedCostUsd: null,
-        usageSource:
-          primaryErr.inputTokens !== null && primaryErr.outputTokens !== null
-            ? 'reported'
-            : 'unknown',
+        inputTokens: primaryAccounting.inputTokens,
+        outputTokens: primaryAccounting.outputTokens,
+        estimatedCostUsd: primaryAccounting.estimatedCostUsd,
+        usageSource: primaryAccounting.usageSource,
         latencyMs: attempt1Result.latencyMs,
       });
     } catch {
@@ -191,8 +239,10 @@ export class GatewayService {
       throw new GatewayHttpError(503, 'SERVICE_UNAVAILABLE', 'Database temporarily unavailable.');
     }
 
-    // Attempt 1 failed without finalized cost, so logical request accounting is incomplete.
-    const primaryHadUnknownAccounting = true;
+    const primaryHadIncompleteAccounting =
+      primaryAccounting.inputTokens === null ||
+      primaryAccounting.outputTokens === null ||
+      primaryAccounting.estimatedCostUsd === null;
 
     const attempt2Result = await this.runSingleAttempt({
       requestId,
@@ -201,8 +251,7 @@ export class GatewayService {
       adapter: fallback,
       input: chatInput,
       deadlineAtMs,
-      priorAttemptIncomplete: primaryHadUnknownAccounting,
-      finalizeOnSuccess: true,
+      priorAttemptIncomplete: primaryHadIncompleteAccounting,
     });
 
     if (attempt2Result.ok) {
@@ -213,12 +262,19 @@ export class GatewayService {
     const mapped2 = mapProviderErrorToGateway(fallbackErr);
 
     if (attempt2Result.attemptStarted) {
+      const { accounting: fallbackAccounting } = this.computeAccountingForOutcome(
+        fallback,
+        fallbackErr.returnedModel,
+        fallbackErr.inputTokens,
+        fallbackErr.outputTokens,
+      );
       await this.finalizeTerminalFailure({
         requestId,
         keyId,
         attemptId: attempt2Result.attemptId,
         attemptNo: 2,
         err: fallbackErr,
+        accounting: fallbackAccounting,
         latencyMs: attempt2Result.latencyMs,
         gatewayErrorCode: mapped2.code,
       });
@@ -245,7 +301,6 @@ export class GatewayService {
     input: ChatInput;
     deadlineAtMs: number;
     priorAttemptIncomplete: boolean;
-    finalizeOnSuccess: boolean;
   }): Promise<
     | { ok: true; response: ChatCompletionResponse }
     | {
@@ -354,28 +409,12 @@ export class GatewayService {
 
     const latencyMs = Math.max(0, Math.round(performance.now() - startedMs));
 
-    let effectivePricing = configuredPricing;
-    let recordedUpstreamModel = adapter.configuredModel;
-    if (result.returnedModel && result.returnedModel !== adapter.configuredModel) {
-      const returnedPricing = findModelPricing(
-        this.config.pricingMap,
-        adapter.name,
-        result.returnedModel,
-      );
-      if (returnedPricing) {
-        effectivePricing = returnedPricing;
-        recordedUpstreamModel = result.returnedModel;
-      } else {
-        // Returned model identity differs and has no verified price entry; flag cost unknown.
-        effectivePricing = null;
-      }
-    }
-
-    const accounting = calculateAttemptAccounting({
-      inputTokens: result.inputTokens,
-      outputTokens: result.outputTokens,
-      pricing: effectivePricing,
-    });
+    const { recordedUpstreamModel, accounting } = this.computeAccountingForOutcome(
+      adapter,
+      result.returnedModel,
+      result.inputTokens,
+      result.outputTokens,
+    );
 
     try {
       await this.repo.finalizeRequestWithAttempt({
@@ -465,6 +504,7 @@ export class GatewayService {
     attemptId: string;
     attemptNo: 1 | 2;
     err: ProviderError;
+    accounting: AttemptAccounting;
     latencyMs: number;
     gatewayErrorCode: GatewayErrorCode;
   }): Promise<void> {
@@ -479,13 +519,10 @@ export class GatewayService {
           status: 'failed',
           upstreamStatus: params.err.upstreamStatus,
           errorCode: params.err.sanitizedCode,
-          inputTokens: params.err.inputTokens,
-          outputTokens: params.err.outputTokens,
-          estimatedCostUsd: null,
-          usageSource:
-            params.err.inputTokens !== null && params.err.outputTokens !== null
-              ? 'reported'
-              : 'unknown',
+          inputTokens: params.accounting.inputTokens,
+          outputTokens: params.accounting.outputTokens,
+          estimatedCostUsd: params.accounting.estimatedCostUsd,
+          usageSource: params.accounting.usageSource,
           latencyMs: params.latencyMs,
         },
       });

@@ -40,6 +40,16 @@ export const DEFAULT_MODEL_PRICING: ModelPriceMap =
       sourceUrl: 'https://console.groq.com/docs/model/openai/gpt-oss-20b',
       pricingRef: 'groq-gpt-oss-20b-2026-12-15',
     },
+    'demo:demo-local-v1': {
+      provider: 'demo',
+      modelId: 'demo-local-v1',
+      inputUsdPerMillion: '0',
+      outputUsdPerMillion: '0',
+      currency: 'USD',
+      effectiveDate: '2026-12-15',
+      sourceUrl: 'https://localhost/demo-mode-simulated',
+      pricingRef: 'local-demo-simulated-zero-usd',
+    },
   });
 
 export function getPricingKey(provider: string, modelId: string): string {
