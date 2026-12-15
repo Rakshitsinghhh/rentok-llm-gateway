@@ -1,13 +1,22 @@
 import 'reflect-metadata';
 import { DataSource } from 'typeorm';
+import type { DbEnv } from '../config/env.js';
 import { GatewayRequest } from '../entities/gateway-request.js';
 import { ProviderAttempt } from '../entities/provider-attempt.js';
 import { VirtualKey } from '../entities/virtual-key.js';
 import { InitialSchema1734200000000 } from './migrations/1734200000000-initial-schema.js';
 
+export const DEFAULT_DB_POOL_MAX = 5;
+export const DEFAULT_DB_CONNECT_TIMEOUT_MS = 30000;
+export const DEFAULT_DB_STATEMENT_TIMEOUT_MS = 15000;
+export const DEFAULT_DB_IDLE_TIMEOUT_MS = 30000;
+
 export interface DataSourceOptionsInput {
   databaseUrl: string;
   ssl?: boolean | undefined;
+  poolMax?: number | undefined;
+  connectionTimeoutMillis?: number | undefined;
+  statementTimeoutMs?: number | undefined;
 }
 
 export function resolveDatabaseSslConfig(
@@ -43,11 +52,21 @@ export function createDataSource(options: DataSourceOptionsInput): DataSource {
     migrations: [InitialSchema1734200000000],
     ssl: resolveDatabaseSslConfig(options.databaseUrl, options.ssl),
     extra: {
-      max: 10,
-      connectionTimeoutMillis: 3000,
-      idleTimeoutMillis: 30000,
-      statement_timeout: 5000,
+      max: options.poolMax ?? DEFAULT_DB_POOL_MAX,
+      connectionTimeoutMillis: options.connectionTimeoutMillis ?? DEFAULT_DB_CONNECT_TIMEOUT_MS,
+      idleTimeoutMillis: DEFAULT_DB_IDLE_TIMEOUT_MS,
+      statement_timeout: options.statementTimeoutMs ?? DEFAULT_DB_STATEMENT_TIMEOUT_MS,
     },
+  });
+}
+
+export function createDataSourceFromEnv(env: DbEnv): DataSource {
+  return createDataSource({
+    databaseUrl: env.DATABASE_URL,
+    ssl: env.DATABASE_SSL,
+    poolMax: env.DATABASE_POOL_MAX,
+    connectionTimeoutMillis: env.DATABASE_CONNECT_TIMEOUT_MS,
+    statementTimeoutMs: env.DATABASE_STATEMENT_TIMEOUT_MS,
   });
 }
 

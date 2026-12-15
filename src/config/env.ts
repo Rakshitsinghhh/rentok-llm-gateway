@@ -11,6 +11,9 @@ export const dbEnvSchema = z.object({
     .enum(['true', 'false', 'require'])
     .optional()
     .transform((v) => (v === undefined ? undefined : v === 'true' || v === 'require')),
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(50).default(5),
+  DATABASE_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(30000),
+  DATABASE_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(15000),
   LOG_LEVEL: z.enum(logLevels).default('info'),
 });
 

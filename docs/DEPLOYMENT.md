@@ -30,8 +30,13 @@ docker run --rm \
   -e NODE_ENV=production \
   -e DATABASE_URL="<PRODUCTION_DATABASE_URL>" \
   -e DATABASE_SSL=true \
+  -e DATABASE_CONNECT_TIMEOUT_MS=30000 \
+  -e DATABASE_STATEMENT_TIMEOUT_MS=15000 \
   rentok-llm-gateway:v1.0.0 \
   npm run migration:run:prod
+
+# Or directly from your local repo shell without overriding .env:
+# NODE_ENV=production DATABASE_URL="<PRODUCTION_DATABASE_URL>" DATABASE_SSL=true npm run migration:run:prod
 
 # 3. Issue a low-limit dedicated reviewer virtual key (share privately, never commit)
 docker run --rm \
@@ -48,8 +53,11 @@ docker run --rm \
 NODE_ENV=production
 PORT=3000
 DOCS_ENABLED=true
-DATABASE_URL=postgresql://<user>:<password>@<managed-postgres-host>:5432/<db>?sslmode=require
+DATABASE_URL=postgresql://<user>:<password>@<managed-postgres-host>:5432/<db>?sslmode=verify-full
 DATABASE_SSL=true
+DATABASE_POOL_MAX=5
+DATABASE_CONNECT_TIMEOUT_MS=30000
+DATABASE_STATEMENT_TIMEOUT_MS=15000
 PRIMARY_PROVIDER=groq
 PRIMARY_BASE_URL=https://api.groq.com/openai/v1
 PRIMARY_API_KEY=<provider-secret>

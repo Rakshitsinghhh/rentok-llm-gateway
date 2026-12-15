@@ -1,7 +1,8 @@
 import 'reflect-metadata';
 import { z } from 'zod';
 import { loadDbEnv } from '../config/env.js';
-import { createDataSource } from '../db/data-source.js';
+import { createDataSourceFromEnv } from '../db/data-source.js';
+import { formatDatabaseError } from '../lib/db-error.js';
 import { KeysRepository } from '../repositories/keys-repository.js';
 
 function parseArgs(argv: string[]): Record<string, string> {
@@ -40,13 +41,10 @@ async function main(): Promise<void> {
   }
 
   const env = loadDbEnv();
-  const dataSource = createDataSource({
-    databaseUrl: env.DATABASE_URL,
-    ssl: env.DATABASE_SSL,
-  });
+  const dataSource = createDataSourceFromEnv(env);
 
-  await dataSource.initialize();
   try {
+    await dataSource.initialize();
     const repo = new KeysRepository(dataSource);
 
     if (command === 'create') {
@@ -77,11 +75,18 @@ async function main(): Promise<void> {
       process.exitCode = 1;
     }
   } finally {
-    await dataSource.destroy();
+    if (dataSource.isInitialized) {
+      await dataSource.destroy().catch(() => undefined);
+    }
   }
 }
 
 main().catch((err) => {
-  console.error('Key CLI failed:', err instanceof Error ? err.message : String(err));
+  console.error(
+    JSON.stringify({
+      event: 'key_cli_failed',
+      error: formatDatabaseError(err),
+    }),
+  );
   process.exit(1);
 });

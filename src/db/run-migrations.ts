@@ -1,16 +1,28 @@
 import 'reflect-metadata';
 import { loadDbEnv } from '../config/env.js';
-import { createDataSource } from './data-source.js';
+import { formatDatabaseError } from '../lib/db-error.js';
+import { createDataSourceFromEnv, resolveDatabaseSslConfig } from './data-source.js';
 
 async function main(): Promise<void> {
   const env = loadDbEnv();
-  const dataSource = createDataSource({
-    databaseUrl: env.DATABASE_URL,
-    ssl: env.DATABASE_SSL,
-  });
+  const sslEnabled = resolveDatabaseSslConfig(env.DATABASE_URL, env.DATABASE_SSL) !== false;
+  const dataSource = createDataSourceFromEnv(env);
 
-  await dataSource.initialize();
+  console.log(
+    JSON.stringify({
+      event: 'db_initializing',
+      ssl: sslEnabled,
+      poolMax: env.DATABASE_POOL_MAX,
+      connectionTimeoutMillis: env.DATABASE_CONNECT_TIMEOUT_MS,
+      statementTimeoutMs: env.DATABASE_STATEMENT_TIMEOUT_MS,
+    }),
+  );
+
   try {
+    await dataSource.initialize();
+    console.log(JSON.stringify({ event: 'db_initialized' }));
+
+    console.log(JSON.stringify({ event: 'migrations_running' }));
     const executed = await dataSource.runMigrations();
     console.log(
       JSON.stringify({
@@ -20,11 +32,18 @@ async function main(): Promise<void> {
       }),
     );
   } finally {
-    await dataSource.destroy();
+    if (dataSource.isInitialized) {
+      await dataSource.destroy().catch(() => undefined);
+    }
   }
 }
 
 main().catch((err) => {
-  console.error('Migration execution failed:', err instanceof Error ? err.message : String(err));
+  console.error(
+    JSON.stringify({
+      event: 'migration_failed',
+      error: formatDatabaseError(err),
+    }),
+  );
   process.exit(1);
 });

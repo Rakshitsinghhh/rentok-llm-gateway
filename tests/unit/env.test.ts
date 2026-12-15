@@ -71,4 +71,25 @@ describe('environment validation', () => {
       }),
     ).toThrow(/TEST_DATABASE_URL/);
   });
+
+  it('validates database pool and timeout settings within bounds', () => {
+    const defaults = loadAppEnv(validDevEnv);
+    expect(defaults.DATABASE_POOL_MAX).toBe(5);
+    expect(defaults.DATABASE_CONNECT_TIMEOUT_MS).toBe(30000);
+    expect(defaults.DATABASE_STATEMENT_TIMEOUT_MS).toBe(15000);
+
+    expect(() =>
+      loadAppEnv({
+        ...validDevEnv,
+        DATABASE_CONNECT_TIMEOUT_MS: '500',
+      }),
+    ).toThrow(/DATABASE_CONNECT_TIMEOUT_MS/);
+
+    expect(() =>
+      loadAppEnv({
+        ...validDevEnv,
+        DATABASE_POOL_MAX: '0',
+      }),
+    ).toThrow(/DATABASE_POOL_MAX/);
+  });
 });

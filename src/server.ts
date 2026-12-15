@@ -2,7 +2,8 @@ import 'reflect-metadata';
 import { createApp } from './app.js';
 import { loadAppEnv } from './config/env.js';
 import { DEFAULT_MODEL_PRICING } from './config/models.js';
-import { createDataSource, verifyMigrationsApplied } from './db/data-source.js';
+import { createDataSourceFromEnv, verifyMigrationsApplied } from './db/data-source.js';
+import { formatDatabaseError } from './lib/db-error.js';
 import { createLogger } from './lib/logger.js';
 import { createProviderRegistry } from './providers/registry.js';
 import { GatewayRepository } from './repositories/gateway-repository.js';
@@ -12,13 +13,17 @@ async function main(): Promise<void> {
   const env = loadAppEnv();
   const logger = createLogger(env.LOG_LEVEL);
 
-  const dataSource = createDataSource({
-    databaseUrl: env.DATABASE_URL,
-    ssl: env.DATABASE_SSL,
-  });
+  const dataSource = createDataSourceFromEnv(env);
 
-  await dataSource.initialize();
-  await verifyMigrationsApplied(dataSource);
+  try {
+    await dataSource.initialize();
+    await verifyMigrationsApplied(dataSource);
+  } catch (err) {
+    if (dataSource.isInitialized) {
+      await dataSource.destroy().catch(() => undefined);
+    }
+    throw err;
+  }
 
   const keysRepo = new KeysRepository(dataSource);
   const gatewayRepo = new GatewayRepository(dataSource);
@@ -88,6 +93,11 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error('Server startup failed:', err instanceof Error ? err.message : String(err));
+  console.error(
+    JSON.stringify({
+      event: 'server_startup_failed',
+      error: formatDatabaseError(err),
+    }),
+  );
   process.exit(1);
 });
