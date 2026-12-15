@@ -1,0 +1,14 @@
+node_modules
+dist
+coverage
+.git
+.github
+.env
+.env.*
+!.env.example
+*.log
+tests
+README.md
+DECISIONS.md
+AI-LOG.md
+compose.yaml
